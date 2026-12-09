@@ -1,6 +1,6 @@
 // src/lib/prisma.ts
-// Singleton Prisma 6 client — safe for Next.js hot-reload in development.
-// Uses globalThis to preserve instance across module re-evaluations.
+// Singleton Prisma 6 client — safe across Next.js hot-reloads and production module re-evaluations.
+// Uses globalThis to preserve a single connection pool per Node process.
 
 import { PrismaClient } from '@prisma/client';
 
@@ -12,8 +12,6 @@ const prisma =
     log: process.env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
   });
 
-if (process.env.NODE_ENV !== 'production') {
-  globalForPrisma.prisma = prisma;
-}
+globalForPrisma.prisma = prisma;
 
 export default prisma;

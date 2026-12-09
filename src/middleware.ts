@@ -48,6 +48,37 @@ function applySecurityHeaders(headers: Headers) {
   headers.set('Content-Security-Policy', CSP_HEADER);
 }
 
+/**
+ * Applies security headers and enforces non-cacheable, non-indexed policies
+ * for private workspace, scan, auth, and API responses.
+ */
+function applyResponsePolicy(headers: Headers, isPrivateRoute: boolean) {
+  applySecurityHeaders(headers);
+  if (isPrivateRoute) {
+    headers.set('X-Robots-Tag', 'noindex, nofollow');
+    if (!headers.has('Cache-Control')) {
+      headers.set('Cache-Control', 'private, no-store');
+    }
+  }
+}
+
+/**
+ * Creates a redirect response preserving any refreshed auth cookies
+ * and applying the route's security and cache policy headers.
+ */
+function redirectWithPolicy(
+  url: URL,
+  sourceResponse: NextResponse,
+  isPrivateRoute: boolean
+): NextResponse {
+  const redirectResponse = NextResponse.redirect(url);
+  sourceResponse.cookies.getAll().forEach((cookie) => {
+    redirectResponse.cookies.set(cookie);
+  });
+  applyResponsePolicy(redirectResponse.headers, isPrivateRoute);
+  return redirectResponse;
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const clientIp = getClientIp(request.headers);
@@ -106,7 +137,7 @@ export async function middleware(request: NextRequest) {
       'X-RateLimit-Remaining': '0',
       'X-RateLimit-Reset': String(rateLimitResult.reset),
     });
-    applySecurityHeaders(rateLimitHeaders);
+    applyResponsePolicy(rateLimitHeaders, isNoIndexRoute);
 
     return new NextResponse(
       JSON.stringify({
@@ -165,7 +196,7 @@ export async function middleware(request: NextRequest) {
       const loginUrl = request.nextUrl.clone();
       loginUrl.pathname = '/app/login';
       loginUrl.searchParams.set('redirectTo', pathname);
-      return NextResponse.redirect(loginUrl);
+      return redirectWithPolicy(loginUrl, response, isNoIndexRoute);
     }
 
     // Enforce step-up MFA (AAL2) when the authenticated user has verified TOTP factors enrolled
@@ -180,14 +211,14 @@ export async function middleware(request: NextRequest) {
         mfaUrl.pathname = '/app/login';
         mfaUrl.searchParams.set('mfa', 'required');
         mfaUrl.searchParams.set('redirectTo', pathname);
-        return NextResponse.redirect(mfaUrl);
+        return redirectWithPolicy(mfaUrl, response, isNoIndexRoute);
       }
     }
 
     if (isAppAuthRoute && user && !mfaPending) {
       const homeUrl = request.nextUrl.clone();
       homeUrl.pathname = '/app';
-      return NextResponse.redirect(homeUrl);
+      return redirectWithPolicy(homeUrl, response, isNoIndexRoute);
     }
   }
 
@@ -208,11 +239,8 @@ export async function middleware(request: NextRequest) {
     );
   }
 
-  // 4. Attach Enterprise Security Headers (Defense in Depth)
-  applySecurityHeaders(response.headers);
-  if (isNoIndexRoute) {
-    response.headers.set('X-Robots-Tag', 'noindex, nofollow');
-  }
+  // 4. Attach Enterprise Security & Cache Headers (Defense in Depth)
+  applyResponsePolicy(response.headers, isNoIndexRoute);
 
   return response;
 }

@@ -23,6 +23,37 @@ test.describe('Security Headers, CSP & Payload Sanitization', () => {
     }
   });
 
+  test('middleware enforces private no-store cache headers on workspace, scan, API, and auth redirects', async ({ request }) => {
+    const publicRes = await request.get('/');
+    expect(publicRes.status()).toBe(200);
+    expect(publicRes.headers()['x-robots-tag']).toBeUndefined();
+    expect(publicRes.headers()['cache-control'] ?? '').not.toContain('private');
+
+    for (const route of ['/app', '/app/login', '/scan']) {
+      const res = await request.get(route);
+      expect(res.status()).toBe(200);
+      expect(res.headers()['x-robots-tag']).toBe('noindex, nofollow');
+      expect(res.headers()['cache-control']).toContain('no-store');
+    }
+
+    for (const protectedRoute of ['/app/admin', '/app/billing']) {
+      const redirectRes = await request.get(protectedRoute, { maxRedirects: 0 });
+      expect([302, 303, 307, 308]).toContain(redirectRes.status());
+      expect(redirectRes.headers()['location']).toContain('/app/login');
+      expect(redirectRes.headers()['cache-control']).toBe('private, no-store');
+      expect(redirectRes.headers()['x-robots-tag']).toBe('noindex, nofollow');
+      expect(redirectRes.headers()['x-content-type-options']).toBe('nosniff');
+    }
+
+    const metricsRes = await request.post('/api/metrics', {
+      headers: { 'Content-Type': 'application/json' },
+      data: { event: 'export_triggered', format: 'csv' },
+    });
+    expect(metricsRes.status()).toBe(200);
+    expect(metricsRes.headers()['cache-control']).toBe('private, no-store');
+    expect(metricsRes.headers()['x-robots-tag']).toBe('noindex, nofollow');
+  });
+
   test('/api/pilot-interest validates payloads and returns 422 on malformed input', async ({ request }) => {
     const res = await request.post('/api/pilot-interest', {
       headers: {
