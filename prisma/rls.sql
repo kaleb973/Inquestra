@@ -94,6 +94,9 @@ ALTER TABLE "AuditLog" ENABLE ROW LEVEL SECURITY;
 -- 4. ORGANIZATION POLICIES
 -- ==============================================================================
 
+-- Allow backend service_role (Data API / keep-alive checks) to read Organization without exposing anon access
+GRANT SELECT ON public."Organization" TO service_role;
+
 DROP POLICY IF EXISTS "org_member_read" ON "Organization";
 CREATE POLICY "org_member_read" ON "Organization"
 FOR SELECT USING (

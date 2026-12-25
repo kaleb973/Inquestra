@@ -1,0 +1,90 @@
+name: Keep Supabase Alive
+
+# Prevents Supabase Free-tier 7-day inactivity pausing by executing a lightweight
+# PostgREST read against public."Organization" every 2 days, and checks the
+# deployed app readiness probe.
+#
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   - SUPABASE_URL:        https://<project-ref>.supabase.co
+#   - SUPABASE_SECRET_KEY: sb_secret_... key (or legacy SUPABASE_SERVICE_ROLE_KEY if enabled).
+#                          prisma/rls.sql grants SELECT on public."Organization" to service_role
+#                          while keeping anon/public locked out.
+# Optional repository secret:
+#   - APP_URL:             Overrides the default https://inquestra.org readiness target
+#
+# Note: GitHub disables `schedule` workflows if a repository receives no commits for 60 days.
+
+on:
+  schedule:
+    - cron: '0 12 */2 * *' # Every 2 days at 12:00 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: supabase-keep-alive
+  cancel-in-progress: false
+
+jobs:
+  keep-alive:
+    name: Ping Supabase Database
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Query Supabase PostgREST API
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+
+          API_KEY="${SUPABASE_SECRET_KEY:-${SUPABASE_SERVICE_ROLE_KEY:-}}"
+          if [ -z "${SUPABASE_URL}" ] || [ -z "${API_KEY}" ]; then
+            echo "::error::Missing SUPABASE_URL or SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) repository secret."
+            exit 1
+          fi
+
+          BASE_URL="${SUPABASE_URL%/}"
+          ENDPOINT="${BASE_URL}/rest/v1/Organization?select=id&limit=1"
+
+          CURL_ARGS=(
+            -sS
+            -o /dev/null
+            -w "%{http_code}"
+            --max-time 15
+            -X GET "${ENDPOINT}"
+            -H "User-Agent: inquestra-keepalive/1.0"
+            -H "apikey: ${API_KEY}"
+          )
+
+          # Legacy JWT service_role keys require Authorization: Bearer; sb_secret_* keys use apikey only.
+          if [[ "${API_KEY}" == eyJ* ]]; then
+            CURL_ARGS+=(-H "Authorization: Bearer ${API_KEY}")
+          fi
+
+          HTTP_STATUS=$(curl "${CURL_ARGS[@]}")
+
+          echo "Supabase PostgREST status: HTTP ${HTTP_STATUS}"
+          if [ "${HTTP_STATUS}" != "200" ]; then
+            echo "::error::Expected HTTP 200 from Supabase PostgREST, got HTTP ${HTTP_STATUS}."
+            exit 1
+          fi
+
+      - name: Check Deployed App Readiness
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+        run: |
+          set -euo pipefail
+
+          BASE_APP_URL="${APP_URL:-https://inquestra.org}"
+          BASE_APP_URL="${BASE_APP_URL%/}"
+          HTTP_STATUS=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 15 \
+            -X GET "${BASE_APP_URL}/api/health?type=ready")
+
+          echo "App readiness status: HTTP ${HTTP_STATUS}"
+          if [ "${HTTP_STATUS}" != "200" ]; then
+            echo "::error::Expected HTTP 200 from ${BASE_APP_URL}/api/health?type=ready, got HTTP ${HTTP_STATUS}."
+            exit 1
+          fi
